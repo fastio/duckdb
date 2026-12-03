@@ -32,12 +32,13 @@ LogicalType ExpressionBinder::ResolveCoalesceType(OperatorExpression &op, vector
 	LogicalType max_type = ExpressionBinder::GetExpressionReturnType(*children[0]);
 	bool is_in_operator = (op.GetExpressionType() == ExpressionType::COMPARE_IN ||
 	                       op.GetExpressionType() == ExpressionType::COMPARE_NOT_IN);
+	const auto decimal_width_limit = binder.GetDecimalWidthLimit();
 	for (idx_t i = 1; i < children.size(); i++) {
 		auto child_return = ExpressionBinder::GetExpressionReturnType(*children[i]);
 		if (is_in_operator) {
 			// If it's IN/NOT_IN operator, adjust DECIMAL and VARCHAR returned type.
 			if (!BoundComparisonExpression::TryBindComparison(context, max_type, child_return, max_type,
-			                                                  op.GetExpressionType())) {
+			                                                  op.GetExpressionType(), decimal_width_limit)) {
 				throw BinderException(op,
 				                      "Cannot mix values of type %s and %s in %s clause - an explicit cast is required",
 				                      max_type.ToString(), child_return.ToString(),
@@ -45,7 +46,7 @@ LogicalType ExpressionBinder::ResolveCoalesceType(OperatorExpression &op, vector
 			}
 		} else {
 			// If it's COALESCE operator, don't do extra adjustment.
-			if (!LogicalType::TryGetMaxLogicalType(context, max_type, child_return, max_type)) {
+			if (!LogicalType::TryGetMaxLogicalType(context, max_type, child_return, max_type, decimal_width_limit)) {
 				throw BinderException(
 				    op, "Cannot mix values of type %s and %s in COALESCE operator - an explicit cast is required",
 				    max_type.ToString(), child_return.ToString());
@@ -230,8 +231,9 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 					children[1] = const_exp.WithValue(Value(StringUtil::Format("$[%lld]", index)));
 				} else if (const_exp.GetReturnType().id() == LogicalType::VARCHAR) {
 					// Field extraction
-					children[1] =
-					    const_exp.WithValue(Value(StringUtil::Format("$.\"%s\"", const_exp.GetValue().ToString())));
+					auto key = StringUtil::Replace(const_exp.GetValue().ToString(), "\\", "\\\\");
+					key = StringUtil::Replace(key, "\"", "\\\"");
+					children[1] = const_exp.WithValue(Value("$.\"" + key + "\""));
 				}
 			}
 		} else if (b_exp_type.id() == LogicalTypeId::VARIANT && children.size() == 2) {
@@ -263,7 +265,7 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 		if (extract_expr_type.id() != LogicalTypeId::STRUCT && extract_expr_type.id() != LogicalTypeId::UNION &&
 		    extract_expr_type.id() != LogicalTypeId::MAP && extract_expr_type.id() != LogicalTypeId::SQLNULL &&
 		    !extract_expr_type.IsJSONType() && extract_expr_type.id() != LogicalTypeId::VARIANT &&
-		    extract_expr_type.id() != LogicalTypeId::GEOMETRY) {
+		    extract_expr_type.id() != LogicalTypeId::GEOMETRY && extract_expr_type.id() != LogicalTypeId::GEOGRAPHY) {
 			return BindResult(StringUtil::Format("Cannot extract field %s from expression \"%s\" because it is not a "
 			                                     "struct, union, map, json or geometry",
 			                                     name_exp.ToString(), extract_exp.ToString()));
@@ -287,11 +289,13 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 			if (name_exp.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 				auto &const_exp = name_exp.Cast<BoundConstantExpression>();
 				if (!const_exp.GetValue().IsNull()) {
-					children[1] =
-					    const_exp.WithValue(Value(StringUtil::Format("$.\"%s\"", const_exp.GetValue().ToString())));
+					auto key = StringUtil::Replace(const_exp.GetValue().ToString(), "\\", "\\\\");
+					key = StringUtil::Replace(key, "\"", "\\\"");
+					children[1] = const_exp.WithValue(Value("$.\"" + key + "\""));
 				}
 			}
-		} else if (extract_expr_type.id() == LogicalTypeId::GEOMETRY) {
+		} else if (extract_expr_type.id() == LogicalTypeId::GEOMETRY ||
+		           extract_expr_type.id() == LogicalTypeId::GEOGRAPHY) {
 			function_name = "vertex_extract";
 		} else {
 			function_name = "struct_extract";
